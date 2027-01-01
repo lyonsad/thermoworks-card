@@ -32,7 +32,7 @@ const examples = [
   {name:'Leg 1',temperature:163,target:175,max:250,notify:false},
   {name:'Leg 2',temperature:167,target:175,max:250,notify:false},
 ];
-const states = {}, entities = {}, calls = [];
+const states = {}, entities = {}, devices = {}, calls = [];
 const channels = examples.map((probe,index) => {
   const sensor = `sensor.example_gateway_ch_${index+1}_temperature`;
   const target = `input_number.example_probe_${index+1}_target`;
@@ -50,16 +50,34 @@ const channels = examples.map((probe,index) => {
   entities[low] = {platform:'thermoworks_cloud',translation_key:'low_alarm_threshold',device_id:'example'};
   states[target] = { state:String(probe.target), attributes:{unit_of_measurement:'°F',min:32,max:probe.max} };
   states[notify] = { state:probe.notify ? 'on' : 'off', attributes:{} };
-  return {sensor,target,notify,min:32,max:probe.max};
+  const device_id = `cook_probe_${index+1}`;
+  devices[device_id] = {name:probe.name};
+  const add = (domain,key,state,attributes={}) => {
+    const id = `${domain}.cook_example_${index+1}_${key}`;
+    entities[id] = {entity_id:id,platform:'cook_manager',device_id,translation_key:key};
+    states[id] = {state:String(state),attributes};
+    return id;
+  };
+  const cook_probe = add('sensor','rate_of_rise',2,{temperature_entity:sensor,role:index===0?'ambient':'meat',unit_of_measurement:'°F/h'});
+  add('number','high_target',probe.target,{unit_of_measurement:'°F',min:32,max:probe.max});
+  add('switch','high_alarm','on'); add('binary_sensor','high_alarm_triggered','off');
+  add('switch','notifications',probe.notify?'on':'off');
+  add('binary_sensor','connected','on');
+  if (index===0) {
+    add('number','low_target',190,{unit_of_measurement:'°F',min:32,max:probe.max});
+    add('switch','low_alarm','on'); add('binary_sensor','low_alarm_triggered','off');
+  }
+  return {sensor,target,notify,cook_probe,min:32,max:probe.max};
 });
-const hass = { states, entities, callService: async (domain, service, data) => {
+const hass = { states, entities, devices, callService: async (domain, service, data) => {
   calls.push({domain,service,data});
-  if (domain === 'input_number') states[data.entity_id].state = String(data.value);
-  if (domain === 'input_boolean') states[data.entity_id].state = service === 'turn_on' ? 'on' : 'off';
+  if (domain === 'input_number' || domain === 'number') states[data.entity_id].state = String(data.value);
+  if (domain === 'input_boolean' || domain === 'switch') states[data.entity_id].state = service === 'turn_on' ? 'on' : 'off';
   card.hass = hass;
 }};
 const card = document.createElement('thermoworks-card');
-card.setConfig({title:'ThermoWorks RFX', channels});
+const managerMode = new URLSearchParams(location.search).get('source') === 'cook_manager';
+card.setConfig({title:managerMode?'Cook Manager':'ThermoWorks RFX',source:managerMode?'cook_manager':'thermoworks_cloud',channels});
 document.querySelector('main').appendChild(card);
 card.hass = hass;
 window.fixture = { card, hass, channels, calls };

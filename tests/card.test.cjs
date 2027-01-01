@@ -297,3 +297,125 @@ test('never associate a generated threshold from a different known device', () =
   card.hass = hass;
   assert.equal(card._tiles[0].querySelector('[data-role="high-alarm"]').hidden, true);
 });
+
+function managedFixture() {
+  const hass = fixture();
+  const add = (id, device_id, translation_key, state, attributes = {}) => {
+    hass.states[id] = { state: String(state), attributes };
+    hass.entities[id] = { entity_id: id, platform: 'cook_manager', device_id, translation_key };
+  };
+  const rate = 'sensor.manager_brisket_rate';
+  const grateRate = 'sensor.manager_grate_rate';
+  add(rate, 'cm1', 'rate_of_rise', '12', { temperature_entity: 'sensor.renamed_brisket', role: 'meat', color: 'red', unit_of_measurement:'°C/h' });
+  add('number.unusual_name', 'cm1', 'high_target', 95, { unit_of_measurement:'°C', min:0, max:150 });
+  add('switch.unusual_arm', 'cm1', 'high_alarm', 'on');
+  add('switch.unusual_notify', 'cm1', 'notifications', 'off');
+  add('binary_sensor.unusual_triggered', 'cm1', 'high_alarm_triggered', 'off');
+  add('binary_sensor.unusual_connected', 'cm1', 'connected', 'on');
+  add('binary_sensor.unusual_too_hot', 'cm1', 'too_hot', 'off');
+  add(grateRate, 'cm2', 'rate_of_rise', '2', { temperature_entity: 'sensor.example_ch_1_temperature', role:'ambient', unit_of_measurement:'°F/h' });
+  add('number.grate_high', 'cm2', 'high_target', 250, { unit_of_measurement:'°F', min:32, max:500 });
+  add('number.grate_low', 'cm2', 'low_target', 180, { unit_of_measurement:'°F', min:32, max:500 });
+  add('switch.grate_high_arm', 'cm2', 'high_alarm', 'off');
+  add('switch.grate_low_arm', 'cm2', 'low_alarm', 'on');
+  add('switch.grate_notifications', 'cm2', 'notifications', 'on');
+  add('binary_sensor.grate_connected', 'cm2', 'connected', 'on');
+  add('binary_sensor.cook_active', 'hub', 'cook_active', 'on');
+  add('number.master_target', 'hub', 'master_target', 195, { unit_of_measurement:'°F' });
+  hass.devices = { cm1:{name_by_user:'Brisket'}, cm2:{name:'Grate'} };
+  return hass;
+}
+
+test('source selector defaults to direct, switches to managed probes, restores original direct config', () => {
+  const hass = managedFixture();
+  assert.equal(Card.getStubConfig(hass).source, 'thermoworks_cloud');
+  const editor = new Editor();
+  editor.setConfig({title:'ThermoWorks',channels:[{sensor:'sensor.renamed_brisket',target:'input_number.brisket_target',min:0,max:120}]});
+  editor.hass = hass;
+  const source = editor.find((node) => node['aria-label'] === 'Temperature and alarm source');
+  assert(source);
+  assert.deepEqual(source.children.map((o) => o.textContent), ['ThermoWorks Cloud integration','Cook Manager integration']);
+  source.value = 'cook_manager'; source.dispatchEvent({type:'change'});
+  const config = editor.lastEvent.detail.config;
+  assert.equal(config.source,'cook_manager');
+  assert.equal(config.channels.length,2);
+  assert.equal(config.channels[0].cook_probe,'sensor.manager_brisket_rate');
+  assert.equal(config.channels[0].min,0);
+  assert.equal(config.channels[0].target,undefined);
+  assert.equal(editor.find((node) => node.textContent === '+ create new helper'),undefined);
+  const picker = editor.find((node) => node['aria-label'] === 'Cook Manager probe');
+  assert(picker);
+  const newSource = editor.find((node) => node['aria-label'] === 'Temperature and alarm source');
+  newSource.value = 'thermoworks_cloud'; newSource.dispatchEvent({type:'change'});
+  assert.equal(editor.lastEvent.detail.config.channels[0].target,'input_number.brisket_target');
+});
+
+test('Cook Manager can be the sole card source for any HA temperature sensor', () => {
+  const hass = managedFixture();
+  hass.states['sensor.manager_brisket_rate'].attributes.temperature_entity = 'sensor.room';
+  delete hass.states['sensor.renamed_brisket'];
+  delete hass.states['sensor.example_ch_1_temperature'];
+  delete hass.states['sensor.example_ch_2_temperature'];
+  const cfg = Card.getStubConfig(hass);
+  // Even if the linked raw grate is unavailable it remains a known managed probe.
+  assert.equal(cfg.source,'cook_manager');
+  assert(plain(cfg.channels).some((ch) => ch.sensor === 'sensor.room'));
+});
+
+test('managed mode displays linked temperature and only equivalent alarm controls', () => {
+  const hass = managedFixture();
+  const card = new Card();
+  card.setConfig({source:'cook_manager',channels:[
+    {sensor:'sensor.example_ch_1_temperature',cook_probe:'sensor.manager_brisket_rate',target:'input_number.grate_target',notify:'input_boolean.grate_notify'},
+    {sensor:'sensor.example_ch_1_temperature',cook_probe:'sensor.manager_grate_rate'},
+  ]});
+  card.hass = hass;
+  const meat = card._tiles[0], grate = card._tiles[1];
+  assert.equal(meat.querySelector('[data-role="temp"]').textContent,'96°C');
+  assert.equal(meat.querySelector('[data-role="manager-high-target"]').textContent,'High 95°C');
+  assert.equal(meat.querySelector('[data-role="manager-low-row"]').style.display,'none');
+  assert.equal(grate.querySelector('[data-role="manager-low-target"]').textContent,'Low 180°F');
+  assert.equal(meat.querySelector('[data-role="native-alarms"]'),undefined);
+  assert.equal(meat.querySelector('[data-role="notify-btn"]'),undefined);
+  hass.states['binary_sensor.unusual_connected'].state='off'; card.hass=hass;
+  assert.equal(meat.querySelector('[data-role="temp"]').textContent,'—');
+  assert.equal(meat.querySelector('[data-role="status"]').textContent,'Not reporting');
+});
+
+test('Cook Manager writes only verified managed number/switch entities, not stale direct helpers', () => {
+  const hass = managedFixture();
+  const card = new Card();
+  card.setConfig({source:'cook_manager',channels:[{sensor:'sensor.renamed_brisket',cook_probe:'sensor.manager_brisket_rate',target:'input_number.brisket_target',notify:'input_boolean.grate_notify'}]});
+  card.hass = hass;
+  const tile = card._tiles[0];
+  const target = tile.querySelector('[data-role="manager-high-target"]');
+  target.dispatchEvent({type:'click',target});
+  const input = target.find((n)=>n.localName==='input');
+  input.value='100'; input.blur();
+  assert.deepEqual(plain(hass.services[0]),['number','set_value',{entity_id:'number.unusual_name',value:100}]);
+  tile.querySelector('[data-role="manager-high-arm"]').dispatchEvent({type:'click'});
+  assert.deepEqual(plain(hass.services[1]),['switch','turn_off',{entity_id:'switch.unusual_arm'}]);
+  tile.querySelector('[data-role="manager-notify"]').dispatchEvent({type:'click'});
+  assert.deepEqual(plain(hass.services[2]),['switch','turn_on',{entity_id:'switch.unusual_notify'}]);
+  // The linked target disappears or is reassigned; never fall back to a direct helper.
+  delete hass.states['sensor.manager_brisket_rate'];
+  card.hass=hass;
+  assert.equal(target.disabled,true);
+  target.dispatchEvent({type:'click',target});
+  assert.equal(hass.services.length,3);
+});
+
+test('ambiguous managed source mapping and unrelated master target fail closed', () => {
+  const hass = managedFixture();
+  hass.states['sensor.manager_grate_rate'].attributes.temperature_entity='sensor.renamed_brisket';
+  const card = new Card();
+  card.setConfig({source:'cook_manager',channels:[{sensor:'sensor.renamed_brisket',target:'input_number.brisket_target'}]});
+  card.hass=hass;
+  assert.equal(card._tiles[0].querySelector('[data-role="status"]').textContent,'Manager unavailable');
+  assert.equal(card._tiles[0].querySelector('[data-role="manager-high-target"]').disabled,true);
+  // Explicit rate-of-rise identity disambiguates separate managed probes.
+  card.setConfig({source:'cook_manager',channels:[{sensor:'sensor.renamed_brisket',cook_probe:'sensor.manager_brisket_rate'}]});
+  card.hass=hass;
+  assert.equal(card._tiles[0].querySelector('[data-role="manager-high-target"]').textContent,'High 95°C');
+  assert.equal(hass.services.length,0);
+});
