@@ -1,4 +1,4 @@
-// ThermoWorks Probes Card — v0.2.0-beta.1
+// ThermoWorks Probes Card — v0.2.0-beta.2
 // Derived from FireBoard Probes Card (MIT), lyonsad/fireboard-card.
 // Circular gauge per channel, editable target temps, per-channel notify
 // toggles, a visual editor for picking channels, and matches your Home
@@ -873,7 +873,7 @@ class ThermoworksCardEditor extends HTMLElement {
     sourceSelect.value = this._config.source || DIRECT;
     const sourceHint = document.createElement('div');
     sourceHint.textContent = sourceSelect.value === COOK_MANAGER
-      ? 'Uses Cook Manager alarms and linked temperature sensors. Editing a target arms its alarm.'
+      ? 'Uses Cook Manager alarms with any linked HA temperature integration. ThermoWorks Cloud is not required. Editing a target arms its alarm.'
       : 'Uses ThermoWorks Cloud entities and optional Home Assistant helpers.';
     sourceHint.style.cssText = 'font-size:11px;color:var(--secondary-text-color);margin-top:4px;';
     sourceSelect.addEventListener('change', () => {

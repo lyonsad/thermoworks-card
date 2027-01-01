@@ -6,6 +6,8 @@
 A Home Assistant dashboard card for ThermoWorks RFX and other temperature
 probes exposed by the [ThermoWorks Cloud integration](https://github.com/a2hill/ha-thermoworks-cloud)
 or managed by [Cook Manager](https://github.com/geofox784/ha-cook-manager).
+**Choose either source. ThermoWorks Cloud is not required when Cook Manager is
+configured with a different Home Assistant temperature integration.**
 See your cooking temperatures, edit local targets, and toggle Home Assistant
 notifications, all in one place. Based on the [FireBoard Probes Card](https://github.com/lyonsad/fireboard-card).
 
@@ -34,16 +36,19 @@ uses linked HA temperature entities and supplies its managed alarm controls.
 
 ## Install
 
-### Prerequisite
+### Prerequisite: choose one source
 
-Install [ThermoWorks Cloud](https://github.com/a2hill/ha-thermoworks-cloud)
-by a2hill and add an integration entry with your API key. Verify your RFX
-temperature entities appear under **Settings → Devices & services**. Follow that
-integration's instructions for supported hardware and scan intervals. Alternatively,
-install [Cook Manager](https://github.com/geofox784/ha-cook-manager) and configure its
-managed probes and notification recipients first. Cook Manager requires a temperature
-source integration (such as ThermoWorks Cloud); the card talks to neither vendor cloud
-directly. Its optional support does not require installing or using Cook Manager's card.
+- **ThermoWorks Cloud mode:** Install [ThermoWorks Cloud](https://github.com/a2hill/ha-thermoworks-cloud)
+  by a2hill, configure its API key and verify the temperature entities exist.
+- **Cook Manager mode:** Install [Cook Manager](https://github.com/geofox784/ha-cook-manager)
+  and configure its probes using your existing Home Assistant temperature
+  entities. Any compatible HA temperature integration can provide those entities,
+  such as MEATER, Bluetooth or MQTT. **You do not need ThermoWorks hardware,
+  a ThermoWorks Cloud account, or the ThermoWorks Cloud integration** if Cook Manager
+  already has a working non-ThermoWorks temperature source. You do not need
+  Cook Manager's dashboard card either.
+
+Neither mode connects to a vendor cloud directly; the card reads HA entities.
 
 ### Home Assistant Community Store / Marketplace (HACS)
 
@@ -71,7 +76,7 @@ Dashboard → Edit → Add Card → search **ThermoWorks Probes Card**. Choose t
 | Source | Temperature | Target and notification controls |
 | --- | --- | --- |
 | ThermoWorks Cloud integration (default) | Actual ThermoWorks temperature entities | Local HA helpers; native ThermoWorks thresholds read-only |
-| Cook Manager integration | Its linked HA temperature entities | Managed high/low targets, arm switches, and per-probe notifications |
+| Cook Manager integration | Any HA temperature integration configured in Cook Manager; ThermoWorks Cloud is optional | Managed high/low targets, arm switches, and per-probe notifications |
 
 In ThermoWorks Cloud mode, discovered measurement channels are prefilled when available. If discovery
 is empty, click **Discover ThermoWorks probes** or select the sensor manually.
@@ -88,7 +93,9 @@ card without either helper and use it as a temperature display.
 
 ![Cook Manager source showing the same chicken cook and managed alarms](images/cook-manager-example.png)
 
-Switch the source to **Cook Manager integration**. The editor discovers the
+Switch the source to **Cook Manager integration**. ThermoWorks Cloud is optional
+in this mode; the card works with whichever temperature integration Cook Manager
+is using. The editor discovers the
 manager's configured probes, even when their linked temperature sensor is from a
 different HA integration. Pick one or more probes. The card resolves each
 managed probe's gauge and controls via its rate-of-rise entity's
