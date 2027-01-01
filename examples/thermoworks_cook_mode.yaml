@@ -1,0 +1,14 @@
+# Optional example; create the input_boolean yourself and substitute the real
+# integration scan interval entity. The card never changes polling automatically.
+alias: "ThermoWorks: Cook Mode Polling"
+description: Poll at 15 seconds while cooking, 30 minutes otherwise.
+triggers:
+  - trigger: state
+    entity_id: input_boolean.cook_mode
+actions:
+  - action: number.set_value
+    target:
+      entity_id: number.example_thermoworks_cloud_scan_interval
+    data:
+      value: "{{ 15 if is_state('input_boolean.cook_mode', 'on') else 1800 }}"
+mode: restart

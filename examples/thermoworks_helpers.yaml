@@ -1,0 +1,24 @@
+# Example only: adapt the names and units to each actual probe.
+# Repeat the helpers for each additional probe. The visual editor can create them instead.
+input_number:
+  rfx_brisket_target:
+    name: Brisket Target Temperature
+    min: 32
+    max: 250
+    step: 1
+    unit_of_measurement: "°F"
+    icon: mdi:thermometer
+  rfx_grate_target:
+    name: Grate Target Temperature
+    min: 32
+    max: 500
+    step: 1
+    unit_of_measurement: "°F"
+    icon: mdi:thermometer
+input_boolean:
+  rfx_brisket_notify:
+    name: Brisket Notifications
+    icon: mdi:bell
+  rfx_grate_notify:
+    name: Grate Notifications
+    icon: mdi:bell

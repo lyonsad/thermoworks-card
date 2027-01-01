@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ThermoWorks Probes Card – synthetic fixture</title>
+<style>
+:root { color-scheme: dark; --primary-color: #39a6e3; --primary-text-color: #f3f5f7; --secondary-text-color: #bac0c6; --secondary-background-color: #24272a; --divider-color: #42464a; --card-background-color: #191b1d; --ha-card-border-radius: 12px; }
+:root.light { color-scheme: light; --primary-color:#0277bd; --primary-text-color:#202124; --secondary-text-color:#525860; --secondary-background-color:#f4f6f8; --divider-color:#d2d7dc; --card-background-color:#fff; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--secondary-background-color); font-family: system-ui,sans-serif; color:var(--primary-text-color); }
+main { margin:24px auto; width:min(620px,calc(100% - 32px)); }
+ha-card { display:block; background:var(--card-background-color); border:1px solid var(--divider-color); border-radius:var(--ha-card-border-radius); overflow:hidden; }
+h1 { font-size:24px; font-weight:500; padding:16px 16px 8px; margin:0; }
+thermoworks-card { display:block; }
+</style>
+</head>
+<body><main></main>
+<script type="module">
+import '../thermoworks-card.js';
+if (new URLSearchParams(location.search).get('theme') === 'light') document.documentElement.classList.add('light');
+class MockCard extends HTMLElement {
+  set header(value) {
+    const title = document.createElement('h1');
+    title.textContent = value;
+    this.prepend(title);
+  }
+}
+customElements.define('ha-card', MockCard);
+const examples = [
+  {name:'Grate',temperature:225,target:250,max:500,notify:true},
+  {name:'Brisket',temperature:164,target:203,max:250,notify:true},
+  {name:'Pork shoulder',temperature:177,target:200,max:250,notify:true},
+  {name:'Chicken',temperature:145,target:165,max:250,notify:false},
+  {name:'Ribs',temperature:182,target:195,max:250,notify:false},
+];
+const states = {}, entities = {}, calls = [];
+const channels = examples.map((probe,index) => {
+  const sensor = `sensor.example_gateway_ch_${index+1}_temperature`;
+  const target = `input_number.example_probe_${index+1}_target`;
+  const notify = `input_boolean.example_probe_${index+1}_notify`;
+  states[sensor] = { state:String(probe.temperature), attributes:{
+    friendly_name:probe.name, device_class:'temperature', state_class:'measurement', unit_of_measurement:'°F',
+    channel_id:`example-${index+1}`, enabled:true, probe_failed:false, last_telemetry_saved:'2026-01-01T10:00:00Z'
+  }};
+  entities[sensor] = { platform:'thermoworks_cloud', translation_key:'temperature', device_id:'example' };
+  const high = sensor.replace(/_temperature$/, '_high_alarm_threshold');
+  const low = sensor.replace(/_temperature$/, '_low_alarm_threshold');
+  states[high] = {state:String(probe.target+5), attributes:{device_class:'temperature',unit_of_measurement:'°F',enabled:true,alarming:false}};
+  states[low] = {state:String(index === 0 ? 190 : 100), attributes:{device_class:'temperature',unit_of_measurement:'°F',enabled:index===0,alarming:false}};
+  entities[high] = {platform:'thermoworks_cloud',translation_key:'high_alarm_threshold',device_id:'example'};
+  entities[low] = {platform:'thermoworks_cloud',translation_key:'low_alarm_threshold',device_id:'example'};
+  states[target] = { state:String(probe.target), attributes:{unit_of_measurement:'°F',min:32,max:probe.max} };
+  states[notify] = { state:probe.notify ? 'on' : 'off', attributes:{} };
+  return {sensor,target,notify,min:32,max:probe.max};
+});
+const hass = { states, entities, callService: async (domain, service, data) => {
+  calls.push({domain,service,data});
+  if (domain === 'input_number') states[data.entity_id].state = String(data.value);
+  if (domain === 'input_boolean') states[data.entity_id].state = service === 'turn_on' ? 'on' : 'off';
+  card.hass = hass;
+}};
+const card = document.createElement('thermoworks-card');
+card.setConfig({title:'ThermoWorks RFX', channels});
+document.querySelector('main').appendChild(card);
+card.hass = hass;
+window.fixture = { card, hass, channels, calls };
+</script></body></html>

@@ -1,0 +1,42 @@
+const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
+(async () => {
+  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH || undefined,args:['--no-sandbox']});
+  const page = await browser.newPage({viewport:{width:790,height:750},deviceScaleFactor:1});
+  const errors = [];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('dialog',d=>d.accept());
+  await page.goto('http://127.0.0.1:8767/tests/preview.html');
+  await page.waitForFunction(()=>!!window.fixture);
+  assert.equal(await page.locator('[data-channel]').count(),5);
+  assert.equal(await page.locator('[data-role="temp"]').first().textContent(),'225°F');
+  assert.equal(await page.locator('[data-role="high-alarm"]').first().textContent(),'High 255°F');
+  assert.equal(await page.locator('[data-role="low-alarm"]').first().textContent(),'Low 190°F');
+  // Screenshot before interaction uses purely synthetic sample data.
+  await page.locator('ha-card').screenshot({path:require('node:path').resolve(__dirname, '..', 'images', 'thermoworks-card-example.png')});
+  await page.locator('[data-role="target-btn"]').first().click();
+  const input=page.locator('[data-role="target-btn"] input').first();
+  await input.fill('260'); await input.press('Enter');
+  await page.waitForFunction(()=>window.fixture.calls.length===1);
+  assert.equal(await page.locator('[data-role="target-btn"]').first().textContent(),'🎯 260°F');
+  await page.locator('[data-role="notify-btn"]').first().click();
+  await page.waitForFunction(()=>window.fixture.calls.length===2);
+  assert.equal(await page.locator('[data-role="notify-btn"]').first().getAttribute('aria-pressed'),'false');
+  await page.evaluate(()=>{const {card,hass,channels}=window.fixture;hass.states[channels[0].sensor].attributes.probe_failed=true;card.hass=hass;});
+  assert.equal(await page.locator('[data-role="temp"]').first().textContent(),'—');
+  assert.equal(await page.locator('[data-role="status"]').first().textContent(),'Probe failed');
+  // Live editor in real DOM, no dependency on real HA credentials or device.
+  await page.evaluate(()=>{const e=document.createElement('thermoworks-card-editor');e.setConfig({channels:[{sensor:''}]});e.hass=fixture.hass;document.querySelector('main').appendChild(e);});
+  await page.getByText('Discover ThermoWorks probes',{exact:true}).click();
+  assert.equal(await page.locator('thermoworks-card-editor').locator('[title="Remove channel"]').count(),5);
+  await page.goto('http://127.0.0.1:8767/tests/preview.html?theme=light');
+  await page.waitForFunction(()=>!!window.fixture);
+  assert.equal(await page.locator('[data-channel]').count(),5);
+  await page.locator('ha-card').screenshot({path:require('node:path').join(require('node:os').tmpdir(), 'thermoworks-card-light.png')});
+  await page.setViewportSize({width:375,height:780});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await page.locator('ha-card').screenshot({path:require('node:path').join(require('node:os').tmpdir(), 'thermoworks-card-mobile.png')});
+  assert.deepEqual(errors,[]);
+  await browser.close();
+  console.log('Chromium: five gauges, helper target, notify toggle, failed reading, editor discovery, light theme and mobile width all passed');
+})().catch(e=>{console.error(e);process.exit(1)});
