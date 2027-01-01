@@ -1,4 +1,4 @@
-// ThermoWorks Probes Card — v0.1.0-beta.1
+// ThermoWorks Probes Card — v0.2.0-beta.1
 // Derived from FireBoard Probes Card (MIT), lyonsad/fireboard-card.
 // Circular gauge per channel, editable target temps, per-channel notify
 // toggles, a visual editor for picking channels, and matches your Home
@@ -71,6 +71,62 @@ function discoverProbes(hass, entities = [], fallback = []) {
   return [...ids].filter((id) => isThermoworksProbe(id, hass)).sort((a, b) =>
     resolveChannelName({ sensor: a }, hass).localeCompare(resolveChannelName({ sensor: b }, hass), undefined, { numeric: true }) ||
     a.localeCompare(b));
+}
+
+const COOK_MANAGER = 'cook_manager';
+const DIRECT = 'thermoworks_cloud';
+
+// Cook Manager 0.1.6 exposes a rate_of_rise sensor on each managed probe.
+// Its temperature_entity attribute is the link to the *original* HA sensor.
+// Other entities are associated by device_id + translation_key, never names.
+const cookRegistryCache = new WeakMap();
+function cookManagerGroups(hass) {
+  const registry = hass?.entities;
+  if (!registry || typeof registry !== 'object') return [];
+  if (cookRegistryCache.has(registry)) return cookRegistryCache.get(registry);
+  const groups = new Map();
+  for (const [id, entity] of Object.entries(registry)) {
+    if (entity?.platform !== COOK_MANAGER || !entity.device_id || !entity.translation_key) continue;
+    if (!groups.has(entity.device_id)) groups.set(entity.device_id, { device_id: entity.device_id });
+    const group = groups.get(entity.device_id);
+    const key = entity.translation_key;
+    // Refuse ambiguous registry entries rather than operating the wrong alarm.
+    group[key] = Object.hasOwn(group, key) ? null : entity.entity_id || id;
+  }
+  const result = [...groups.values()];
+  cookRegistryCache.set(registry, result);
+  return result;
+}
+
+function managedProbes(hass) {
+  return cookManagerGroups(hass).flatMap((group) => {
+    if (typeof group.rate_of_rise !== 'string' || !group.rate_of_rise.startsWith('sensor.')) return [];
+    const attrs = hass.states?.[group.rate_of_rise]?.attributes;
+    const sensor = attrs?.temperature_entity;
+    if (typeof sensor !== 'string' || !sensor.startsWith('sensor.')) return [];
+    const device = hass.devices?.[group.device_id];
+    return [{ ...group, sensor, role: attrs.role, color: attrs.color,
+      name: device?.name_by_user || device?.name || resolveChannelName({sensor}, hass) }];
+  });
+}
+function resolveManagedProbe(ch, hass) {
+  const probes = managedProbes(hass);
+  if (ch.cook_probe) return probes.find((p) => p.rate_of_rise === ch.cook_probe);
+  const matches = probes.filter((p) => p.sensor === ch.sensor);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function discoverMode(hass, source, entities = [], fallback = []) {
+  if (source === COOK_MANAGER) {
+    return managedProbes(hass).sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric:true}))
+      .map((p) => ({ sensor: p.sensor, cook_probe: p.rate_of_rise }));
+  }
+  return discoverProbes(hass, entities, fallback).map((sensor) => ({ sensor }));
+}
+
+function managedEntity(probe, key, domain) {
+  const id = probe?.[key];
+  return typeof id === 'string' && id.startsWith(`${domain}.`) ? id : undefined;
 }
 
 function helperUnitMatches(sensor, helper) {
@@ -174,6 +230,7 @@ function resolveChannelName(ch, hass) {
 
 class ThermoworksCard extends HTMLElement {
   setConfig(config) {
+    if (config.source && ![DIRECT, COOK_MANAGER].includes(config.source)) throw new Error('thermoworks-card: unsupported source');
     if (!config.channels || !Array.isArray(config.channels) || !config.channels.length) {
       throw new Error('thermoworks-card: you must define at least one channel in "channels"');
     }
@@ -199,6 +256,8 @@ class ThermoworksCard extends HTMLElement {
     this._updateValues();
   }
 
+  get _managerMode() { return this.config.source === COOK_MANAGER; }
+
   get _visibleChannels() {
     return this.config.channels.filter((ch) => ch.enabled !== false);
   }
@@ -206,7 +265,7 @@ class ThermoworksCard extends HTMLElement {
   _buildCard() {
     const card = document.createElement('ha-card');
     if (this.config.title !== false) {
-      card.header = this.config.title || 'ThermoWorks';
+      card.header = this.config.title || (this._managerMode ? 'Cook Manager' : 'ThermoWorks');
     }
 
     const grid = document.createElement('div');
@@ -291,6 +350,13 @@ class ThermoworksCard extends HTMLElement {
       center.appendChild(statusEl);
       gaugeWrap.appendChild(center);
 
+      if (this._managerMode) {
+        tile.appendChild(gaugeWrap);
+        this._buildManagedControls(tile, ch, i);
+        grid.appendChild(tile);
+        return;
+      }
+
       const controls = document.createElement('div');
       controls.style.cssText = 'display:flex; flex-wrap:wrap; align-items:center; gap:8px; width:100%; justify-content:center;';
 
@@ -369,14 +435,101 @@ class ThermoworksCard extends HTMLElement {
     this._tiles = grid.querySelectorAll('[data-channel]');
   }
 
-  _openTargetEditor(i, btn, ch) {
-    if (this._editing.has(i)) return;
-    this._editing.add(i);
-    const helper = this._hass.states[ch.target];
+  _buildManagedControls(tile, ch, i) {
+    const managerControls = document.createElement('div');
+    managerControls.style.cssText = 'display:flex;flex-direction:column;gap:6px;align-items:center;width:100%;';
+    const makeButton = (role, label, action) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.role = role;
+      button.textContent = label;
+      button.style.cssText = 'background:var(--divider-color);border:none;border-radius:6px;color:var(--secondary-text-color);padding:5px 8px;font:inherit;font-size:0.8em;cursor:pointer;';
+      button.addEventListener('click', action);
+      return button;
+    };
+    for (const kind of ['high', 'low']) {
+      const row = document.createElement('div');
+      row.dataset.role = `manager-${kind}-row`;
+      row.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:5px;width:100%;';
+      const target = makeButton(`manager-${kind}-target`, `${kind} target`, (event) => {
+        if (event.target?.localName === 'input') return;
+        this._openTargetEditor(i, target, ch, kind);
+      });
+      target.title = 'Changing this Cook Manager target also arms its alarm';
+      const arm = makeButton(`manager-${kind}-arm`, 'Arm', () => this._toggleManaged(ch, `${kind}_alarm`));
+      row.appendChild(target);
+      row.appendChild(arm);
+      managerControls.appendChild(row);
+    }
+    const notify = makeButton('manager-notify', '🔔 Notifications', () => this._toggleManaged(ch, 'notifications'));
+    managerControls.appendChild(notify);
+    tile.appendChild(managerControls);
+  }
+
+  _toggleManaged(ch, key) {
+    // Re-resolve the exact managed probe at the time of the click.
+    if (!this._managerMode) return;
+    const probe = resolveManagedProbe(ch, this._hass);
+    const entity = managedEntity(probe, key, 'switch');
+    const state = this._hass.states[entity]?.state;
+    if (!entity || !['on', 'off'].includes(state)) return;
+    Promise.resolve(this._hass.callService('switch', state === 'on' ? 'turn_off' : 'turn_on', {entity_id: entity}))
+      .catch(() => alert('Could not update the Cook Manager switch.'));
+  }
+
+  _updateManagedTile(tile, ch, i, probe, sensorState, unit, min, max) {
+    const targetMarker = tile.querySelector('[data-role="target-tick"]');
+    setGaugeTick(targetMarker, NaN, min, max, false);
+    for (const kind of ['high','low']) {
+      const targetId = managedEntity(probe, `${kind}_target`, 'number');
+      const alarmId = managedEntity(probe, `${kind}_alarm`, 'switch');
+      const triggeredId = managedEntity(probe, `${kind}_alarm_triggered`, 'binary_sensor');
+      const targetState = this._hass.states[targetId];
+      const value = helperUnitMatches(sensorState, targetState) ? numberValue(targetState?.state) : NaN;
+      const armState = this._hass.states[alarmId]?.state;
+      const triggered = this._hass.states[triggeredId]?.state === 'on';
+      const row = tile.querySelector(`[data-role="manager-${kind}-row"]`);
+      const show = kind === 'high' || !!targetId || !!alarmId;
+      row.style.display = show ? 'flex' : 'none';
+      const target = tile.querySelector(`[data-role="manager-${kind}-target"]`);
+      const arm = tile.querySelector(`[data-role="manager-${kind}-arm"]`);
+      const label = kind === 'high' ? 'High' : 'Low';
+      if (!this._editing.has(`${i}-${kind}`)) {
+        target.textContent = Number.isFinite(value) ? `${label} ${value}${unit}` : `${label} —`;
+      }
+      target.disabled = !targetId || !Number.isFinite(value);
+      arm.disabled = !alarmId || !['on','off'].includes(armState);
+      arm.textContent = triggered ? 'Triggered !' : armState === 'on' ? 'Armed' : armState === 'off' ? 'Off' : '—';
+      arm.setAttribute('aria-label', `Toggle ${label.toLowerCase()} Cook Manager alarm`);
+      arm.setAttribute('aria-pressed', String(armState === 'on'));
+      arm.style.color = triggered ? 'var(--error-color, #e53935)' : armState === 'on' ? 'var(--primary-color)' : 'var(--secondary-text-color)';
+      setGaugeTick(tile.querySelector(`[data-role="${kind}-alarm-tick"]`), value, min, max, armState === 'on');
+    }
+    const notifyId = managedEntity(probe, 'notifications', 'switch');
+    const notifyState = this._hass.states[notifyId]?.state;
+    const notify = tile.querySelector('[data-role="manager-notify"]');
+    notify.disabled = !notifyId || !['on','off'].includes(notifyState);
+    notify.setAttribute('aria-pressed', String(notifyState === 'on'));
+    notify.style.color = notifyState === 'on' ? HOT : 'var(--secondary-text-color)';
+    notify.textContent = notifyState === 'on' ? '🔔 Notifications on' : notifyState === 'off' ? '🔕 Notifications off' : 'Notifications —';
+  }
+
+  _openTargetEditor(i, btn, ch, kind) {
+    const managed = this._managerMode;
+    if (managed !== !!kind || (kind && !['high','low'].includes(kind))) return;
+    const editKey = managed ? `${i}-${kind}` : i;
+    if (this._editing.has(editKey)) return;
+    const probe = managed ? resolveManagedProbe(ch, this._hass) : undefined;
+    const id = managed ? managedEntity(probe, `${kind}_target`, 'number') : ch.target;
+    const sensor = managed ? probe?.sensor : ch.sensor;
+    const domain = managed ? 'number' : 'input_number';
+    if (typeof id !== 'string' || !id.startsWith(`${domain}.`)) return;
+    this._editing.add(editKey);
+    const helper = this._hass.states[id];
     const current = helper?.state ?? '';
-    if (!helperUnitMatches(this._hass.states[ch.sensor], helper) ||
+    if (!helperUnitMatches(this._hass.states[sensor], helper) ||
         !Number.isFinite(numberValue(current))) {
-      this._editing.delete(i);
+      this._editing.delete(editKey);
       return;
     }
     btn.innerHTML = '';
@@ -398,12 +551,20 @@ class ThermoworksCard extends HTMLElement {
       const max = numberValue(helper.attributes?.max);
       if (!cancel && Number.isFinite(value) &&
           (!Number.isFinite(min) || value >= min) && (!Number.isFinite(max) || value <= max)) {
-        Promise.resolve(this._hass.callService('input_number', 'set_value', { entity_id: ch.target, value }))
-          .catch(() => alert('Could not set your Home Assistant target helper.'));
+        const currentProbe = managed ? resolveManagedProbe(ch, this._hass) : undefined;
+        const stillLinked = managed ? managedEntity(currentProbe, `${kind}_target`, 'number') === id && currentProbe.sensor === sensor
+          : this.config.channels.includes(ch) && ch.target === id;
+        const currentHelper = this._hass.states[id];
+        const currentSensor = this._hass.states[sensor];
+        if (this._managerMode === managed && stillLinked && currentHelper &&
+            Number.isFinite(numberValue(currentHelper.state)) && helperUnitMatches(currentSensor, currentHelper)) {
+          Promise.resolve(this._hass.callService(domain, 'set_value', { entity_id: id, value }))
+            .catch(() => alert('Could not set the temperature target.'));
+        }
       } else if (!cancel && Number.isFinite(value)) {
         alert('The target is outside the helper range.');
       }
-      this._editing.delete(i);
+      this._editing.delete(editKey);
       this._updateValues();
     };
     input.addEventListener('blur', () => commit());
@@ -418,26 +579,28 @@ class ThermoworksCard extends HTMLElement {
 
   _updateValues() {
     if (!this._tiles) return;
-
     this._visibleChannels.forEach((ch, i) => {
       const tile = this._tiles[i];
       if (!tile) return;
 
-      const sensorState = this._hass.states[ch.sensor];
+      const probe = this._managerMode ? resolveManagedProbe(ch, this._hass) : undefined;
+      const sensorId = this._managerMode ? probe?.sensor : ch.sensor;
+      const sensorState = this._hass.states[sensorId];
       const unit = sensorState?.attributes?.unit_of_measurement || '°F';
       const { min, max } = getGaugeRange(ch, unit);
 
       const nameEl = tile.querySelector('[data-role="name"]');
-      if (nameEl) nameEl.textContent = resolveChannelName(ch, this._hass);
+      if (nameEl) nameEl.textContent = ch.name || probe?.name || resolveChannelName(ch, this._hass);
 
       const rawVal = numberValue(sensorState?.state);
-      const hasVal = validReading(sensorState);
+      const disconnected = this._managerMode && this._hass.states[managedEntity(probe,'connected','binary_sensor')]?.state === 'off';
+      const hasVal = validReading(sensorState) && !disconnected;
 
       const tempEl = tile.querySelector('[data-role="temp"]');
       tempEl.textContent = hasVal ? `${Math.round(rawVal)}${unit}` : '—';
       const status = tile.querySelector('[data-role="status"]');
       if (status) {
-        status.textContent = sensorState?.attributes?.probe_failed === true ? 'Probe failed'
+        status.textContent = this._managerMode && !probe ? 'Manager unavailable' : disconnected ? 'Not reporting' : sensorState?.attributes?.probe_failed === true ? 'Probe failed'
           : sensorState?.attributes?.enabled === false ? 'Disabled'
           : hasVal ? (sensorState?.attributes?.alarming === true ? 'Alarm active' : '') : ch.sensor ? 'No reading' : 'Select a probe';
         status.hidden = !status.textContent;
@@ -448,6 +611,11 @@ class ThermoworksCard extends HTMLElement {
       const arc = tile.querySelector('[data-role="value-arc"]');
       const fraction = hasVal ? clamp((rawVal - min) / (max - min), 0, 1) : 0;
       arc.setAttribute('stroke-dashoffset', String(CIRCUMFERENCE * (1 - fraction)));
+
+      if (this._managerMode) {
+        this._updateManagedTile(tile, ch, i, probe, sensorState, unit, min, max);
+        return;
+      }
 
       const targetState = ch.target ? this._hass.states[ch.target] : undefined;
       const compatibleTarget = helperUnitMatches(sensorState, targetState);
@@ -508,10 +676,14 @@ class ThermoworksCard extends HTMLElement {
   }
 
   static getStubConfig(hass, entities = [], entitiesFallback = []) {
-    const sensors = discoverProbes(hass, entities, entitiesFallback);
+    const direct = discoverMode(hass, DIRECT, entities, entitiesFallback);
+    const managed = discoverMode(hass, COOK_MANAGER);
+    const source = direct.length || !managed.length ? DIRECT : COOK_MANAGER;
+    const channels = source === DIRECT ? direct : managed;
     return {
-      title: 'ThermoWorks',
-      channels: sensors.length ? sensors.map((sensor) => ({ sensor })) : [{ sensor: '' }],
+      title: source === DIRECT ? 'ThermoWorks' : 'Cook Manager',
+      source,
+      channels: channels.length ? channels : [{ sensor: '' }],
     };
   }
 
@@ -686,20 +858,63 @@ class ThermoworksCardEditor extends HTMLElement {
     topRow.appendChild(colField);
     wrap.appendChild(topRow);
 
+    const sourceField = document.createElement('div');
+    const sourceLabel = document.createElement('label');
+    sourceLabel.textContent = 'Temperature and alarm source';
+    sourceLabel.style.cssText = 'display:block;font-size:12px;color:var(--secondary-text-color);margin-bottom:4px;';
+    sourceField.appendChild(sourceLabel);
+    const sourceSelect = document.createElement('select');
+    sourceSelect.setAttribute('aria-label', 'Temperature and alarm source');
+    sourceSelect.style.cssText = 'width:100%;padding:8px;color:var(--primary-text-color);background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:4px;';
+    for (const [value,label] of [[DIRECT,'ThermoWorks Cloud integration'],[COOK_MANAGER,'Cook Manager integration']]) {
+      const opt = document.createElement('option');
+      opt.value = value; opt.textContent = label; sourceSelect.appendChild(opt);
+    }
+    sourceSelect.value = this._config.source || DIRECT;
+    const sourceHint = document.createElement('div');
+    sourceHint.textContent = sourceSelect.value === COOK_MANAGER
+      ? 'Uses Cook Manager alarms and linked temperature sensors. Editing a target arms its alarm.'
+      : 'Uses ThermoWorks Cloud entities and optional Home Assistant helpers.';
+    sourceHint.style.cssText = 'font-size:11px;color:var(--secondary-text-color);margin-top:4px;';
+    sourceSelect.addEventListener('change', () => {
+      const old = this._config.source || DIRECT;
+      const next = sourceSelect.value;
+      if (old === next || ![DIRECT,COOK_MANAGER].includes(next)) return;
+      (this._sourceChannels ||= {})[old] = this._config.channels;
+      const found = discoverMode(this._hass, next);
+      const previous = this._sourceChannels[next];
+      this._config.channels = previous || (found.length ? found.map((ch) => {
+        const match = this._config.channels.find((existing) => existing.sensor === ch.sensor);
+        // Preserve visual choices but do not transplant incompatible alarm config.
+        return match ? {...ch, name:match.name, min:match.min, max:match.max, enabled:match.enabled} : ch;
+      }) : [{sensor:''}]);
+      if (this._config.title === 'ThermoWorks' || this._config.title === 'Cook Manager') {
+        this._config.title = next === COOK_MANAGER ? 'Cook Manager' : 'ThermoWorks';
+      }
+      this._config.source = next;
+      this._fireChanged();
+      this._render();
+    });
+    sourceField.appendChild(sourceSelect);
+    sourceField.appendChild(sourceHint);
+    wrap.appendChild(sourceField);
+    const managerMode = sourceSelect.value === COOK_MANAGER;
+
     const discoveryButton = document.createElement('button');
     discoveryButton.type = 'button';
-    discoveryButton.textContent = 'Discover ThermoWorks probes';
+    discoveryButton.textContent = managerMode ? 'Discover Cook Manager probes' : 'Discover ThermoWorks probes';
     discoveryButton.style.cssText = 'align-self:flex-start;padding:6px 10px;color:var(--primary-color);background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:6px;cursor:pointer;';
     discoveryButton.addEventListener('click', () => {
-      const existing = new Set(this._config.channels.map((ch) => ch.sensor).filter(Boolean));
-      const discoveries = discoverProbes(this._hass).filter((id) => !existing.has(id));
-      if (!discoveries.length) return alert('No additional ThermoWorks temperature probes found. Select an entity manually if needed.');
+      const existing = new Set(this._config.channels.map((ch) => managerMode ? ch.cook_probe || ch.sensor : ch.sensor).filter(Boolean));
+      const discoveries = discoverMode(this._hass, sourceSelect.value).filter((ch) =>
+        !existing.has(managerMode ? ch.cook_probe : ch.sensor) && !existing.has(ch.sensor));
+      if (!discoveries.length) return alert('No additional probes found for this source. Verify that the integration is set up.');
       // Replace only a genuinely empty starter; preserve configured channels and helpers.
       if (this._config.channels.length === 1 &&
           !this._config.channels[0].sensor && Object.keys(this._config.channels[0]).every((k) => k === 'sensor')) {
         this._config.channels = [];
       }
-      this._config.channels.push(...discoveries.map((sensor) => ({ sensor })));
+      this._config.channels.push(...discoveries);
       this._fireChanged();
       this._render();
     });
@@ -765,6 +980,36 @@ class ThermoworksCardEditor extends HTMLElement {
       topLine.appendChild(removeBtn);
       row.appendChild(topLine);
 
+      if (managerMode) {
+        const label = document.createElement('label');
+        label.textContent = 'Cook Manager probe';
+        label.style.cssText = 'font-size:11px;color:var(--secondary-text-color);';
+        row.appendChild(label);
+        const managerPicker = document.createElement('select');
+        managerPicker.setAttribute('aria-label', 'Cook Manager probe');
+        managerPicker.style.cssText = 'width:100%;padding:6px;border-radius:4px;color:var(--primary-text-color);background:var(--card-background-color);';
+        const blank = document.createElement('option');
+        blank.value = ''; blank.textContent = 'Select a managed probe'; managerPicker.appendChild(blank);
+        const probes = managedProbes(this._hass);
+        for (const probe of probes) {
+          const option = document.createElement('option');
+          option.value = probe.rate_of_rise; option.textContent = `${probe.name} (${probe.role || 'probe'})`;
+          managerPicker.appendChild(option);
+        }
+        const current = resolveManagedProbe(ch, this._hass);
+        if (ch.cook_probe && !current) {
+          const missing = document.createElement('option');
+          missing.value = ch.cook_probe; missing.textContent = 'Configured probe unavailable'; managerPicker.appendChild(missing);
+        }
+        managerPicker.value = current?.rate_of_rise || ch.cook_probe || '';
+        managerPicker.addEventListener('change', () => {
+          const p = managedProbes(this._hass).find((candidate) => candidate.rate_of_rise === managerPicker.value);
+          ch.cook_probe = p?.rate_of_rise || '';
+          ch.sensor = p?.sensor || '';
+          this._fireChanged();
+        });
+        row.appendChild(managerPicker);
+      } else {
       const pickerGrid = document.createElement('div');
       pickerGrid.style.cssText = 'display:grid; grid-template-columns: 1fr 1fr 1fr; gap:6px;';
 
@@ -806,6 +1051,7 @@ class ThermoworksCardEditor extends HTMLElement {
         nativeGrid.appendChild(field);
       }
       row.appendChild(nativeGrid);
+      }
 
       const rangeRow = document.createElement('div');
       rangeRow.style.cssText = 'display:flex; gap:12px; align-items:center;';
@@ -883,7 +1129,7 @@ if (!window.customCards.some((card) => card.type === 'thermoworks-card')) window
   type: 'thermoworks-card',
   name: 'ThermoWorks Probes Card',
   description:
-    'Circular gauges for ThermoWorks Cloud temperature probes per channel that match your Home Assistant theme, with editable target temps, notify toggles, and a visual channel picker.',
+    'Circular gauges for ThermoWorks Cloud or Cook Manager temperature probes per channel that match your Home Assistant theme, with editable target temps, notify toggles, and a visual channel picker.',
   preview: true,
   documentationURL: 'https://github.com/lyonsad/thermoworks-card#adding-the-card',
 });
