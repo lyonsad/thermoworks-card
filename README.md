@@ -1,6 +1,6 @@
 # ThermoWorks Probes Card
 
-[![Validate](https://github.com/lyonsad/thermoworks-card/actions/workflows/validate.yaml/badge.svg)](https://github.com/lyonsad/thermoworks-card/actions/workflows/validate.yaml)
+[![Validate](https://github.com/lyonsad/thermoworks-card/actions/workflows/validate.yaml/badge.svg?branch=main&event=push)](https://github.com/lyonsad/thermoworks-card/actions/workflows/validate.yaml)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A Home Assistant dashboard card for ThermoWorks RFX and other temperature
@@ -8,9 +8,9 @@ probes exposed by the [ThermoWorks Cloud integration](https://github.com/a2hill/
 See your cooking temperatures, edit local targets, and toggle Home Assistant
 notifications, all in one place. Based on the [FireBoard Probes Card](https://github.com/lyonsad/fireboard-card).
 
-![ThermoWorks Probes Card with five simulated temperature channels in a dark theme](images/thermoworks-card-example.png)
+![ThermoWorks Probes Card showing the grate, two breast probes and two leg probes during a chicken cook](images/thermoworks-card-example.png)
 
-*Preview with synthetic data, not a live RFX hardware capture.*
+*Chicken cook example: grate, two breast probes and two leg probes.*
 
 ## Features
 
@@ -153,9 +153,8 @@ RFX probes and gateway/wired probe support are determined by that integration.
 The card does not attempt to aggregate internal RFX sensing points or control
 accessories, native alarms or polling settings.
 
-Tested with synthetic entity registry fixtures and browser rendering in both
-themes; real RFX hardware and Home Assistant enrollment are pending.
-No household data or live credentials are included.
+Entity discovery and browser rendering have passed automated tests in both
+themes. Live RFX hardware and Home Assistant enrollment testing is next.
 
 ```sh
 node --check thermoworks-card.js

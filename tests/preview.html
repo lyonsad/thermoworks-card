@@ -27,10 +27,10 @@ class MockCard extends HTMLElement {
 customElements.define('ha-card', MockCard);
 const examples = [
   {name:'Grate',temperature:225,target:250,max:500,notify:true},
-  {name:'Brisket',temperature:164,target:203,max:250,notify:true},
-  {name:'Pork shoulder',temperature:177,target:200,max:250,notify:true},
-  {name:'Chicken',temperature:145,target:165,max:250,notify:false},
-  {name:'Ribs',temperature:182,target:195,max:250,notify:false},
+  {name:'Breast 1',temperature:153,target:165,max:250,notify:true},
+  {name:'Breast 2',temperature:158,target:165,max:250,notify:true},
+  {name:'Leg 1',temperature:163,target:175,max:250,notify:false},
+  {name:'Leg 2',temperature:167,target:175,max:250,notify:false},
 ];
 const states = {}, entities = {}, calls = [];
 const channels = examples.map((probe,index) => {
